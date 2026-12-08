@@ -177,6 +177,9 @@ func (s *namespaceStore) listNs(namespace string) ([]string, error) {
 	if !isBucketEmpty(getBlobsBucket(s.tx, namespace)) {
 		out = append(out, "blobs")
 	}
+	if !isBucketEmpty(getIngestsBucket(s.tx, namespace)) {
+		out = append(out, "ingests")
+	}
 	if !isBucketEmpty(getContainersBucket(s.tx, namespace)) {
 		out = append(out, "containers")
 	}
@@ -192,6 +195,13 @@ func (s *namespaceStore) listNs(namespace string) ([]string, error) {
 		}); err != nil {
 			return nil, err
 		}
+	}
+
+	if !isBucketEmpty(getSandboxBucket(s.tx, namespace)) {
+		out = append(out, "sandboxes")
+	}
+	if !isBucketEmpty(getBucket(s.tx, bucketKeyVersion, []byte(namespace), bucketKeyObjectLeases)) {
+		out = append(out, "leases")
 	}
 
 	return out, nil

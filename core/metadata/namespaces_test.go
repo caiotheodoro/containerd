@@ -21,8 +21,12 @@ import (
 	"testing"
 
 	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/leases"
+	api "github.com/containerd/containerd/v2/core/sandbox"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/protobuf/types"
+	"github.com/containerd/errdefs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.etcd.io/bbolt"
@@ -91,6 +95,85 @@ func TestCreateDelete(t *testing.T) {
 				return store.Delete(ctx, ns)
 			})
 			subtest.validate(t, err)
+		})
+	}
+}
+
+func TestDeleteNamespaceWithObjects(t *testing.T) {
+	ctx, db := testDB(t)
+
+	testcases := []struct {
+		name       string
+		objectType string
+		create     func(t *testing.T, ctx context.Context)
+		cleanup    func(t *testing.T, ctx context.Context)
+	}{
+		{
+			name:       "ingest",
+			objectType: "ingests",
+			create: func(t *testing.T, ctx context.Context) {
+				w, err := db.ContentStore().Writer(ctx, content.WithRef("test-ingest"))
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+			},
+			cleanup: func(t *testing.T, ctx context.Context) {
+				require.NoError(t, db.ContentStore().Abort(ctx, "test-ingest"))
+			},
+		},
+		{
+			name:       "sandbox",
+			objectType: "sandboxes",
+			create: func(t *testing.T, ctx context.Context) {
+				_, err := NewSandboxStore(db).Create(ctx, api.Sandbox{
+					ID:        "test-sandbox",
+					Spec:      &types.Any{TypeUrl: "test", Value: []byte{1}},
+					Runtime:   api.RuntimeOpts{Name: "test-runtime"},
+					Sandboxer: "test-sandboxer",
+				})
+				require.NoError(t, err)
+			},
+			cleanup: func(t *testing.T, ctx context.Context) {
+				require.NoError(t, NewSandboxStore(db).Delete(ctx, "test-sandbox"))
+			},
+		},
+		{
+			name:       "lease",
+			objectType: "leases",
+			create: func(t *testing.T, ctx context.Context) {
+				_, err := NewLeaseManager(db).Create(ctx, leases.WithID("test-lease"))
+				require.NoError(t, err)
+			},
+			cleanup: func(t *testing.T, ctx context.Context) {
+				require.NoError(t, NewLeaseManager(db).Delete(ctx, leases.Lease{ID: "test-lease"}))
+			},
+		},
+	}
+
+	for _, testcase := range testcases {
+		t.Run(testcase.name, func(t *testing.T) {
+			ns := "test-delete-" + testcase.name
+			nsctx := namespaces.WithNamespace(ctx, ns)
+
+			err := db.Update(func(tx *bbolt.Tx) error {
+				return NewNamespaceStore(tx).Create(nsctx, ns, nil)
+			})
+			require.NoError(t, err)
+
+			testcase.create(t, nsctx)
+
+			err = db.Update(func(tx *bbolt.Tx) error {
+				return NewNamespaceStore(tx).Delete(nsctx, ns)
+			})
+			require.Error(t, err)
+			assert.ErrorIs(t, err, errdefs.ErrFailedPrecondition)
+			assert.Contains(t, err.Error(), testcase.objectType)
+
+			testcase.cleanup(t, nsctx)
+
+			err = db.Update(func(tx *bbolt.Tx) error {
+				return NewNamespaceStore(tx).Delete(nsctx, ns)
+			})
+			require.NoError(t, err)
 		})
 	}
 }
